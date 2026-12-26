@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; media-src blob:;">
+    <title>CalmLoom — Adaptive Human-Signal Sanctuary</title>
+    <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+    <!-- =================================================================== -->
+    <!-- STRICT FIRST-RUN CAMERA CONSENT & PRIVACY GATE                      -->
+    <!-- Camera & SmartSpectra SDK NEVER start until explicit user consent.  -->
+    <!-- =================================================================== -->
+    <section id="consent-gate" class="consent-overlay" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+        <div class="consent-card">
+            <div class="consent-brand">
+                <span class="brand-orb" aria-hidden="true"></span>
+                <div>
+                    <p class="eyebrow">PRESAGE SMARTSPECTRA SDK · PRIVACY-FIRST DESIGN</p>
+                    <h1 id="consent-title">Welcome to CalmLoom</h1>
+                </div>
+            </div>
+
+            <p class="consent-lead">
+                CalmLoom is a contactless human-signal breath sanctuary and hands-free adaptive reader.
+                Before your camera or the SmartSpectra SDK can start, please review exactly how signals and data are handled:
+            </p>
+
+            <div class="consent-grid">
+                <div class="consent-tile">
+                    <h2>1. On-Device Signal Processing</h2>
+                    <p>
+                        When enabled, Presage SmartSpectra processes your webcam locally on your computer to derive
+                        breathing waveforms &amp; rate, pulse rate &amp; relative pulse waveform, HRV, facial expressions,
+                        blinks, speech detection, and landmarks. <strong>Raw video frames are never recorded or uploaded.</strong>
+                    </p>
+                </div>
+                <div class="consent-tile">
+                    <h2>2. Presage Auth &amp; SDK Telemetry</h2>
+                    <p>
+                        SmartSpectra contacts Presage servers over TLS solely to authenticate your API key / subscription.
+                        CalmLoom sets <code>enableTelemetry: false</code> by default so no diagnostic telemetry is sent
+                        unless you explicitly opt in below. No LLM or third-party AI services are used.
+                    </p>
+                </div>
+                <div class="consent-tile">
+                    <h2>3. Zero Storage &amp; Instant Kill-Switch</h2>
+                    <p>
+                        All waveforms live strictly in temporary RAM — zero cloud storage, zero analytics, zero local database.
+                        Press <strong>Pause / Camera Off</strong> (<code>P</code>), <strong>Clear Session</strong>, or
+                        <strong>Revoke Consent</strong> at any moment to release your camera immediately.
+                    </p>
+                </div>
+                <div class="consent-tile consent-tile-warn">
+                    <h2>4. Non-Medical Experience Only</h2>
+                    <p>
+                        CalmLoom is for interactive art, focus ergonomics, and everyday wellbeing — <strong>NOT a medical device</strong>.
+                        SmartSpectra metrics are not FDA-cleared and must never be used for diagnosis, treatment, or clinical decisions.
+                    </p>
+                </div>
+            </div>
+
+            <div class="consent-checks">
+                <label class="check-row check-row-primary">
+                    <input type="checkbox" id="consent-checkbox">
+                    <span>
+                        <strong>I consent to local camera processing</strong> by Presage SmartSpectra while CalmLoom is active,
+                        and understand this is a non-medical wellbeing &amp; accessibility app.
+                    </span>
+                </label>
+
+                <label class="check-row check-row-secondary">
+                    <input type="checkbox" id="consent-telemetry-checkbox">
+                    <span>
+                        Optional: Enable Presage SDK Telemetry (<code>enableTelemetry: true</code>). Defaults to <strong>OFF</strong>.
+                        When enabled, Presage receives aggregate session summaries &amp; device readiness diagnostics (no raw video or measured vitals; authenticated headers may correlate with your developer account; no automatic retention expiry configured).
+                    </span>
+                </label>
+            </div>
+
+            <div class="consent-actions">
+                <button type="button" id="btn-consent-enable" class="btn btn-primary" disabled>
+                    I Consent &amp; Enable Camera
+                </button>
+                <button type="button" id="btn-consent-simulated" class="btn btn-secondary">
+                    Explore Offline Signal Replay (No Camera)
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- MAIN APPLICATION SHELL                                              -->
+    <!-- =================================================================== -->
+    <div id="app-shell" class="app-shell blurred">
+        <header class="topbar">
+            <div class="topbar-left">
+                <span class="brand-orb brand-orb-sm" aria-hidden="true"></span>
+                <span class="brand-name">CalmLoom</span>
+                <span id="source-badge" class="badge badge-off">CAMERA OFF</span>
+                <span id="sdk-status-badge" class="badge badge-status-idle">SDK: Idle</span>
+            </div>
+
+            <nav class="mode-tabs" role="tablist" aria-label="CalmLoom Experience Mode">
+                <button type="button" id="btn-mode-breathloom" class="mode-tab active" role="tab" aria-selected="true">
+                    BreathLoom Canvas
+                </button>
+                <button type="button" id="btn-mode-reader" class="mode-tab" role="tab" aria-selected="false">
+                    Adaptive Calm Reader
+                </button>
+            </nav>
+
+            <div class="topbar-actions">
+                <button type="button" id="btn-toggle-camera" class="btn btn-danger-soft" title="Shortcut: P">
+                    Enable Camera
+                </button>
+                <button type="button" id="btn-clear-session" class="btn btn-ghost">
+                    Clear Session
+                </button>
+                <button type="button" id="btn-open-privacy" class="btn btn-ghost">
+                    Privacy &amp; Consent
+                </button>
+                <button type="button" id="btn-open-settings" class="btn btn-ghost">
+                    Settings
+                </button>
+            </div>
+        </header>
+
+        <!-- Transparent Simulated Demo Banner -->
+        <div id="simulated-banner" class="sim-banner" hidden role="status">
+            <div class="sim-banner-left">
+                <span class="sim-dot" aria-hidden="true"></span>
+                <strong>SIMULATED DEMO MODE (NO CAMERA):</strong>
+                <span>Replaying real protobuf-encoded <code>presage.smartspectra.Metrics</code> through CalmLoom’s signal engine.</span>
+            </div>
+            <div class="sim-banner-controls">
+                <label for="sim-scenario-select" class="sr-only">Replay scenario</label>
+                <select id="sim-scenario-select" class="select-compact">
+                    <option value="serene">Scenario 1: Serene Flow</option>
+                    <option value="elevated-reset">Scenario 2: Brisk Pace → 30s Reset</option>
+                    <option value="hands-free">Scenario 3: Hands-Free Gestures</option>
+                </select>
+                <button type="button" id="btn-switch-to-live" class="btn btn-primary-sm">
+                    Switch to Live Camera
+                </button>
+            </div>
+        </div>
+
+        <!-- Error Banner -->
+        <div id="error-banner" class="error-banner" hidden role="alert">
+            <span id="error-banner-text"></span>
+            <button type="button" id="btn-error-dismiss" class="btn btn-ghost-sm">Dismiss</button>
+        </div>
+
+        <main class="workspace">
+            <!-- LEFT / PRIMARY STAGE -->
+            <section class="primary-stage">
+                <!-- EXPERIENCE A: BREATHLOOM INTERACTIVE CANVAS -->
+                <div id="view-breathloom" class="stage-panel">
+                    <div class="stage-header">
+                        <div>
+                            <h2 class="stage-title">BreathLoom Canvas</h2>
+                            <p class="stage-subtitle">
+                                Live breathing waves expand the luminous rings · Pulse steadiness calms orbital drift · Smile or double-blink shifts scenes hands-free.
+                            </p>
+                        </div>
+                        <div class="stage-toolbar">
+                            <button type="button" id="btn-toggle-audio" class="btn btn-chip" aria-pressed="false">
+                                Ambient Pad: Off
+                            </button>
+                            <button type="button" id="btn-toggle-reduced-motion" class="btn btn-chip" aria-pressed="false" title="Shortcut: R">
+                                Motion: Fluid
+                            </button>
+                            <button type="button" id="btn-toggle-high-contrast" class="btn btn-chip" aria-pressed="false" title="Shortcut: H">
+                                Contrast: Calm
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="canvas-frame">
+                        <canvas id="breathloom-canvas" aria-label="Interactive organic breath rings responding to live breathing and pulse signals"></canvas>
+                        <div id="gesture-toast" class="gesture-toast" hidden role="status" aria-live="polite"></div>
+                    </div>
+
+                    <div class="stage-footer">
+                        <div id="scene-picker" class="scene-picker" role="group" aria-label="Ambient color scenes"></div>
+                        <div class="shortcut-hint">
+                            Keys: <kbd>1</kbd>–<kbd>4</kbd> Scenes · <kbd>M</kbd> Reader · <kbd>P</kbd> Pause Camera · <kbd>B</kbd> 30s Breather
+                        </div>
+                    </div>
+                </div>
+
+                <!-- EXPERIENCE B: ADAPTIVE CALM READER (ACCESSIBILITY & WELLBEING) -->
+                <div id="view-reader" class="stage-panel" hidden>
+                    <div class="stage-header">
+                        <div>
+                            <h2 class="stage-title">Adaptive Calm Reader</h2>
+                            <p class="stage-subtitle">
+                                Low-motor-effort reading sanctuary — typography, spotlight, and pacing soften automatically with your breathing cadence.
+                            </p>
+                        </div>
+                        <div class="stage-toolbar">
+                            <label class="inline-toggle">
+                                <input type="checkbox" id="toggle-hands-free" checked>
+                                <span>Hands-Free Blink / Nod</span>
+                            </label>
+                            <button type="button" id="btn-reader-breather" class="btn btn-chip" title="Shortcut: B">
+                                30s Breather
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="reader-adaptation-banner" class="adaptation-banner" role="status">
+                        Steady rhythm — adapting subtly to your natural breathing.
+                    </div>
+
+                    <!-- Optional Non-Medical 30s Breather Card -->
+                    <div id="breather-card" class="breather-card" hidden role="region" aria-label="Optional 30-second breathing pause">
+                        <div class="breather-card-top">
+                            <div>
+                                <strong>Take a 30s breather?</strong>
+                                <p id="breather-cue">Optional gentle pause: 4s inhale, 6s exhale (wellbeing pacing only, non-medical).</p>
+                            </div>
+                            <div class="breather-actions">
+                                <button type="button" id="btn-breather-start" class="btn btn-primary-sm">Start 30s Guide</button>
+                                <button type="button" id="btn-breather-dismiss" class="btn btn-ghost-sm">Not now</button>
+                            </div>
+                        </div>
+                        <div class="breather-track" aria-hidden="true">
+                            <div id="breather-bar" class="breather-bar"></div>
+                        </div>
+                    </div>
+
+                    <div id="reader-surface" class="reader-surface">
+                        <div class="reader-meta">
+                            <span>Passage <strong id="reader-passage-counter">1 / 5</strong></span>
+                            <span>Adaptive spacing: <strong id="reader-spacing-readout">1.84× line</strong></span>
+                            <div class="reader-nav">
+                                <button type="button" id="btn-reader-prev" class="btn btn-ghost-sm" title="Shortcut: K or Up">← Previous</button>
+                                <button type="button" id="btn-reader-next" class="btn btn-ghost-sm" title="Shortcut: J or Down">Next →</button>
+                            </div>
+                        </div>
+
+                        <div id="reader-passages" class="reader-passages"></div>
+                        <div id="reader-live-region" class="sr-only" aria-live="polite"></div>
+
+                        <details class="custom-text-drawer">
+                            <summary>Paste your own reading text (stays in RAM only)</summary>
+                            <textarea id="custom-reader-text" rows="3" placeholder="Paste paragraphs separated by blank lines to read hands-free…"></textarea>
+                            <div class="custom-text-actions">
+                                <button type="button" id="btn-apply-custom-text" class="btn btn-primary-sm">Load Text</button>
+                                <button type="button" id="btn-reset-passages" class="btn btn-ghost-sm">Restore Default Passages</button>
+                            </div>
+                        </details>
+                    </div>
+                </div>
+            </section>
+
+            <!-- RIGHT RAIL: LIVE SMARTSPECTRA SIGNALS & TRANSPARENCY -->
+            <aside class="signal-rail" aria-label="Live SmartSpectra Signal Monitor">
+                <!-- Camera Preview Card -->
+                <div class="rail-card preview-card">
+                    <div class="rail-card-header">
+                        <span class="rail-label">Camera Input (Local Only)</span>
+                        <button type="button" id="btn-toggle-preview" class="btn btn-ghost-xs">Hide Preview</button>
+                    </div>
+                    <div class="preview-box">
+                        <video id="camera-preview" autoplay playsinline muted hidden></video>
+                        <div id="preview-placeholder" class="preview-placeholder">
+                            Camera Off
+                        </div>
+                    </div>
+                    <div class="validation-row">
+                        <span id="validation-pill" class="validation-pill severity-ok">Signal Ready</span>
+                        <p id="validation-guidance" class="validation-guidance">Framing guidance appears here during sensing.</p>
+                    </div>
+                </div>
+
+                <!-- Live Numeric Signals -->
+                <div class="rail-card metrics-grid">
+                    <div class="metric-tile">
+                        <span class="metric-label">Breathing Rate</span>
+                        <div class="metric-value"><span id="metric-breath-rate">—</span> <span class="metric-unit">BR/min</span></div>
+                        <span id="metric-breath-note" class="metric-note">30s rate window</span>
+                    </div>
+                    <div class="metric-tile">
+                        <span class="metric-label">Pulse Rate</span>
+                        <div class="metric-value"><span id="metric-pulse-rate">—</span> <span class="metric-unit">BPM</span></div>
+                        <span id="metric-pulse-note" class="metric-note">12s pulse window</span>
+                    </div>
+                    <div class="metric-tile">
+                        <span class="metric-label">HRV (RMSSD)</span>
+                        <div class="metric-value"><span id="metric-hrv">—</span></div>
+                        <span id="metric-hrv-note" class="metric-note">60s HRV window</span>
+                    </div>
+                    <div class="metric-tile">
+                        <span class="metric-label">Calm Rhythm</span>
+                        <div class="metric-value"><span id="metric-calm-index">72</span> <span class="metric-unit">/ 100</span></div>
+                        <span id="metric-pacing-label" class="metric-note">Ergonomic pacing</span>
+                    </div>
+                </div>
+
+                <!-- Face Analysis Card -->
+                <div class="rail-card face-card">
+                    <div class="rail-card-header">
+                        <span class="rail-label">Face &amp; Hands-Free Cues</span>
+                        <span id="metric-expression" class="face-expr">Neutral</span>
+                    </div>
+                    <p id="metric-face-flags" class="face-flags">Hands-free cues ready</p>
+                    <p class="face-hint">Double-blink or nod advances Reader · Warm smile shifts to Aurora scene · Speaking holds breath pacing.</p>
+                </div>
+
+                <!-- Live Waveform Sparklines -->
+                <div class="rail-card spark-card">
+                    <div class="spark-block">
+                        <div class="spark-head">
+                            <span class="rail-label">Breathing Trace (Chest + Abdomen)</span>
+                            <span class="spark-unit">relative</span>
+                        </div>
+                        <canvas id="spark-breath" class="spark-canvas"></canvas>
+                    </div>
+                    <div class="spark-block">
+                        <div class="spark-head">
+                            <span class="rail-label">Relative Pulse Shape</span>
+                            <span class="spark-unit">shape only · not BP</span>
+                        </div>
+                        <canvas id="spark-pulse" class="spark-canvas"></canvas>
+                    </div>
+                    <p id="warmup-progress-text" class="warmup-text">Session idle — camera off.</p>
+                </div>
+            </aside>
+        </main>
+
+        <footer class="app-footer">
+            <span id="non-medical-disclaimer"></span>
+        </footer>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- PRIVACY & CONSENT TRANSPARENCY MODAL                                -->
+    <!-- =================================================================== -->
+    <div id="privacy-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="privacy-modal-title">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="privacy-modal-title">Consent &amp; Data Handling</h2>
+                <button type="button" id="btn-close-privacy" class="btn btn-ghost-sm">Close</button>
+            </div>
+            <div class="modal-body">
+                <dl class="privacy-dl">
+                    <dt>Camera Consent Status</dt>
+                    <dd id="privacy-consent-status">Not granted</dd>
+
+                    <dt>SmartSpectra SDK Telemetry</dt>
+                    <dd id="privacy-telemetry-status">Disabled (enableTelemetry: false)</dd>
+
+                    <dt>Processing Boundary</dt>
+                    <dd>All signal extraction (breathing, pulse, HRV, face analysis) executes on-device via <code>@smartspectra/node-sdk</code>. Network requests go only to Presage servers over TLS for API key authentication/subscription gating (plus optional telemetry if explicitly opted in).</dd>
+
+                    <dt>Storage, Sharing, Retention &amp; Deletion</dt>
+                    <dd>Zero cloud database, zero third-party analytics, zero video recording, zero LLM/AI services (<code>requestInsight</code> is never called). Waveforms stay in volatile RAM and vanish on <strong>Clear Session</strong>, <strong>Revoke Consent</strong>, or closing the app.</dd>
+
+                    <dt>Non-Medical Boundary</dt>
+                    <dd>Interactive wellbeing &amp; accessibility tool only. Not FDA-cleared; never for diagnosis, treatment, or clinical decisions.</dd>
+                </dl>
+            </div>
+            <div class="modal-footer">
+                <button type="button" id="btn-privacy-clear" class="btn btn-secondary">Clear Session Memory</button>
+                <button type="button" id="btn-revoke-consent" class="btn btn-danger">Revoke Consent &amp; Stop Camera</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- SETTINGS MODAL (API KEY, METRIC BUNDLES, DEVICE READINESS)          -->
+    <!-- =================================================================== -->
+    <div id="settings-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="settings-modal-title">SmartSpectra Settings</h2>
+                <button type="button" id="btn-close-settings" class="btn btn-ghost-sm">Close</button>
+            </div>
+            <div class="modal-body">
+                <div class="field-group">
+                    <label for="input-api-key">Presage SmartSpectra API Key</label>
+                    <input type="password" id="input-api-key" placeholder="Paste key from physiology.presagetech.com (or set SMARTSPECTRA_API_KEY)" autocomplete="off">
+                    <p id="api-key-source-note" class="field-help"></p>
+                </div>
+
+                <div class="field-group">
+                    <span class="field-label">Requested Metric Bundles (Breathing always included)</span>
+                    <label class="check-row">
+                        <input type="checkbox" id="toggle-bundle-cardio" checked>
+                        <span>Cardio (<code>PULSE_RATE</code>, <code>ARTERIAL_PRESSURE_TRACE</code>, <code>HRV</code>)</span>
+                    </label>
+                    <label class="check-row">
+                        <input type="checkbox" id="toggle-bundle-face" checked>
+                        <span>Face Analysis (<code>FACE_LANDMARKS</code>, <code>BLINKING</code>, <code>TALKING</code>, <code>EXPRESSIONS</code>)</span>
+                    </label>
+                    <label class="check-row">
+                        <input type="checkbox" id="toggle-bundle-eda">
+                        <span>EDA Proxy (<code>EDA_TRACE</code> — takes &gt;35s for first sample)</span>
+                    </label>
+                </div>
+
+                <div class="field-group">
+                    <label class="check-row">
+                        <input type="checkbox" id="toggle-settings-telemetry">
+                        <span>Enable Presage SDK Telemetry (<code>enableTelemetry</code> — defaults to OFF)</span>
+                    </label>
+                </div>
+
+                <div class="field-group readiness-box">
+                    <div class="readiness-row">
+                        <strong>Hardware &amp; Device Readiness</strong>
+                        <button type="button" id="btn-check-readiness" class="btn btn-secondary-sm">Run Readiness Check</button>
+                    </div>
+                    <p id="camera-list-output" class="field-help">Checking available cameras…</p>
+                    <p id="readiness-output" class="field-help">Uses official <code>sdk.checkDeviceReadiness()</code> with your telemetry preference.</p>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" id="btn-save-settings" class="btn btn-primary">Save &amp; Apply</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="./dist/renderer.bundle.js"></script>
+</body>
+</html>

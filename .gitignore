@@ -1,0 +1,19 @@
+# Dependencies & build output
+node_modules/
+dist/
+out/
+
+# Environment & local secrets — NEVER commit API keys
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.vscode/
+.idea/
