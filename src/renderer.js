@@ -29,6 +29,7 @@ const els = {
     consentCheck: $('consent-checkbox'),
     consentTelemetryCheck: $('consent-telemetry-checkbox'),
     btnConsentEnable: $('btn-consent-enable'),
+    btnConsentVideo: $('btn-consent-video'),
     btnConsentSimulated: $('btn-consent-simulated'),
 
     // Top bar & badges
@@ -143,6 +144,8 @@ const state = {
         window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     highContrast: false,
     sdk: null,
+    activeVideoFile: '',
+    envVideoFile: '',
 };
 
 const engine = new CalmLoomSignalEngine();
@@ -210,6 +213,7 @@ const consent = new ConsentController({
         els.consentCheck.checked = false;
         els.consentTelemetryCheck.checked = false;
         els.btnConsentEnable.disabled = true;
+        if (els.btnConsentVideo) els.btnConsentVideo.disabled = true;
         els.consentGate.hidden = false;
         els.appShell.classList.add('blurred');
     },
@@ -222,6 +226,12 @@ function updateBadges() {
         els.sourceBadge.className = 'badge badge-live';
         els.simulatedBanner.hidden = true;
         els.btnToggleCamera.textContent = 'Pause / Camera Off';
+        els.btnToggleCamera.setAttribute('aria-pressed', 'true');
+    } else if (mode === 'live-file') {
+        els.sourceBadge.textContent = 'LIVE SMARTSPECTRA · VIDEO';
+        els.sourceBadge.className = 'badge badge-live';
+        els.simulatedBanner.hidden = true;
+        els.btnToggleCamera.textContent = 'Pause / Stop Video';
         els.btnToggleCamera.setAttribute('aria-pressed', 'true');
     } else if (mode === 'simulated') {
         els.sourceBadge.textContent = 'SIMULATED DEMO · NO CAMERA';
@@ -352,7 +362,7 @@ function renderSnapshot(snapshot) {
 
     // Warmup status bar (model-card accurate)
     const sec = Math.floor(snapshot.elapsedSec);
-    if (state.sourceMode === 'live') {
+    if (state.sourceMode === 'live' || state.sourceMode === 'live-file') {
         if (sec < 12) {
             els.warmupProgressText.textContent = `Live waveforms active · Pulse settling (~12s) · Breathing rate (~30s) · HRV (~60s)`;
         } else if (sec < 30) {
@@ -462,7 +472,66 @@ async function startLiveSdk() {
     }
 }
 
+async function startLiveVideoFile(explicitPath = '') {
+    clearError();
+    consent.assertCanStartLiveCamera();
+
+    if (!window.calmLoomHost || typeof window.calmLoomHost.startVideoFile !== 'function') {
+        showError('Video file sensing requires the Electron desktop runtime (`npm start`).');
+        return;
+    }
+
+    const activeKey = state.apiKey.trim();
+    if (!activeKey) {
+        openSettings();
+        showError('Enter your Presage SmartSpectra API key first.');
+        return;
+    }
+
+    let videoPath = explicitPath || state.envVideoFile || '';
+    if (!videoPath) {
+        const picked = await window.calmLoomHost.pickVideoFile();
+        if (!picked || !picked.ok || !picked.filePath) return;
+        videoPath = picked.filePath;
+    }
+
+    replay.stop();
+    await stopLiveSdk();
+    engine.clear();
+
+    state.activeVideoFile = videoPath;
+    state.sourceMode = 'live-file';
+    updateBadges();
+    updatePreviewVisibility();
+    setSdkStatusText('SDK: Starting', 'starting');
+
+    const res = await window.calmLoomHost.startVideoFile({
+        videoPath,
+        apiKey: activeKey,
+        requestedMetrics: getRequestedMetrics(),
+        enableTelemetry: consent.getState().enableTelemetry,
+        interframeDelayMs: 33,
+    });
+    if (!res || !res.ok) {
+        showError((res && res.error) || 'Failed to start SmartSpectra video file stream.');
+        state.sourceMode = 'idle';
+        state.activeVideoFile = '';
+        updateBadges();
+        setSdkStatusText('SDK: Idle', 'idle');
+    } else {
+        showGestureToast(`Live SmartSpectra useFile() active on ${res.fileName}`);
+    }
+}
+
 async function stopLiveSdk() {
+    if (window.calmLoomHost && typeof window.calmLoomHost.stopVideoFile === 'function') {
+        try {
+            await window.calmLoomHost.stopVideoFile();
+        } catch {
+            // ignore stop failure
+        }
+    }
+    state.activeVideoFile = '';
     const sdk = state.sdk;
     state.sdk = null;
     if (sdk) {
@@ -508,7 +577,9 @@ function updatePreviewVisibility() {
         els.previewPlaceholder.textContent =
             state.sourceMode === 'simulated'
                 ? 'SIMULATED DEMO — Camera is OFF'
-                : 'Camera Off — Enable Live SmartSpectra after consent';
+                : state.sourceMode === 'live-file'
+                  ? 'LIVE SMARTSPECTRA · On-device useFile() stream active (video preview hidden for privacy)'
+                  : 'Camera Off — Enable Live SmartSpectra after consent';
     } else if (state.previewHidden) {
         els.previewPlaceholder.textContent = 'Preview hidden (SmartSpectra still sensing on-device)';
     }
@@ -621,7 +692,9 @@ async function runDeviceReadiness() {
 function wireEvents() {
     // 1. Strict Consent Gate controls
     els.consentCheck.addEventListener('change', () => {
-        els.btnConsentEnable.disabled = !els.consentCheck.checked;
+        const disabled = !els.consentCheck.checked;
+        els.btnConsentEnable.disabled = disabled;
+        if (els.btnConsentVideo) els.btnConsentVideo.disabled = disabled;
     });
 
     els.btnConsentEnable.addEventListener('click', async () => {
@@ -635,6 +708,19 @@ function wireEvents() {
         await startLiveSdk();
     });
 
+    if (els.btnConsentVideo) {
+        els.btnConsentVideo.addEventListener('click', async () => {
+            if (!els.consentCheck.checked) return;
+            consent.grantCameraConsent({
+                enableTelemetry: els.consentTelemetryCheck.checked,
+            });
+            els.consentGate.hidden = true;
+            els.appShell.classList.remove('blurred');
+            updateBadges();
+            await startLiveVideoFile();
+        });
+    }
+
     els.btnConsentSimulated.addEventListener('click', () => {
         // Explicit Offline Signal Replay: camera consent remains NOT granted!
         els.consentGate.hidden = true;
@@ -647,10 +733,12 @@ function wireEvents() {
     els.btnModeReader.addEventListener('click', () => setViewMode('reader'));
 
     els.btnToggleCamera.addEventListener('click', async () => {
-        if (state.sourceMode === 'live') {
+        if (state.sourceMode === 'live' || state.sourceMode === 'live-file') {
             await stopLiveSdk();
             state.sourceMode = 'idle';
             updateBadges();
+            updatePreviewVisibility();
+            setSdkStatusText('SDK: Idle', 'idle');
         } else if (state.sourceMode === 'simulated') {
             replay.stop();
             state.sourceMode = 'idle';
@@ -817,9 +905,51 @@ async function init() {
             if (info.envApiKey) {
                 state.apiKey = info.envApiKey;
             }
+            if (info.envVideoFile) {
+                state.envVideoFile = info.envVideoFile;
+            }
         } catch {
             // ignore host info fallback
         }
+    }
+
+    if (window.calmLoomHost && typeof window.calmLoomHost.onFileMetrics === 'function') {
+        window.calmLoomHost.onFileStatus((status) => {
+            if (state.sourceMode !== 'live-file') return;
+            const label = STATUS_LABELS[status] || `Status(${status})`;
+            const variant =
+                status === ProcessingStatus.kRunning
+                    ? 'running'
+                    : status === ProcessingStatus.kStarting
+                      ? 'starting'
+                      : status === ProcessingStatus.kError
+                        ? 'error'
+                        : 'idle';
+            setSdkStatusText(`SDK: ${label}`, variant);
+            if (status === ProcessingStatus.kIdle && engine.packetCount > 0) {
+                showGestureToast('SmartSpectra video stream completed — all waveforms decoded on-device.');
+            }
+        });
+        window.calmLoomHost.onFileValidation(({ code, timestampUs, hint }) => {
+            if (state.sourceMode !== 'live-file') return;
+            const snap = engine.ingestValidation(code, timestampUs, hint);
+            renderSnapshot(snap);
+        });
+        window.calmLoomHost.onFileMetrics(({ buf, timestampUs }) => {
+            if (state.sourceMode !== 'live-file') return;
+            try {
+                const snap = engine.ingestBuffer(new Uint8Array(buf), timestampUs);
+                renderSnapshot(snap);
+            } catch (err) {
+                console.error('[calmloom] failed to decode file Metrics packet:', err);
+            }
+        });
+        window.calmLoomHost.onFileError(({ code, message }) => {
+            if (state.sourceMode !== 'live-file') return;
+            const friendly = (typeof code === 'number' && ERROR_LABELS[code]) || message || 'SmartSpectra error';
+            showError(`${friendly}${message && message !== friendly ? ` — ${message}` : ''}`);
+            setSdkStatusText('SDK: Error', 'error');
+        });
     }
 
     updateBadges();

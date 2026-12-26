@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
 
 // In packaged builds, point the native SmartSpectra resolver at the unpacked
 // resources/smartspectra/ closure before requiring the SDK.
@@ -95,17 +95,121 @@ function createWindow() {
         win.webContents.openDevTools({ mode: 'detach' });
     }
 
+    win.on('closed', () => {
+        stopActiveFileSdk().catch(() => {});
+    });
+
     return win;
 }
 
+let activeFileSdk = null;
+
+async function stopActiveFileSdk() {
+    const sdk = activeFileSdk;
+    activeFileSdk = null;
+    if (!sdk) return;
+    try {
+        await sdk.stopAsync();
+    } catch {
+        // ignore stop failure during teardown
+    }
+    try {
+        await sdk.destroy();
+    } catch {
+        // ignore destroy failure during teardown
+    }
+}
+
+ipcMain.handle('calmloom:pick-video-file', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const res = await dialog.showOpenDialog(win || undefined, {
+        title: 'Select Camera Video for Local SmartSpectra Sensing',
+        properties: ['openFile'],
+        filters: [{ name: 'Camera Video', extensions: ['mov', 'mp4', 'm4v', 'mkv', 'avi'] }],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+        return { ok: false, canceled: true };
+    }
+    return { ok: true, filePath: res.filePaths[0] };
+});
+
+ipcMain.handle('calmloom:start-video-file', async (event, payload = {}) => {
+    const wc = event.sender;
+    const videoPath = typeof payload.videoPath === 'string' ? payload.videoPath.trim() : '';
+    if (!videoPath || !fs.existsSync(videoPath)) {
+        return { ok: false, error: 'Selected video file does not exist.' };
+    }
+    const apiKey =
+        typeof payload.apiKey === 'string' && payload.apiKey.trim()
+            ? payload.apiKey.trim()
+            : (process.env.SMARTSPECTRA_API_KEY || '').trim();
+    if (!apiKey) {
+        return { ok: false, error: 'A Presage SmartSpectra API key is required.' };
+    }
+
+    const enableTelemetry = payload.enableTelemetry === true;
+    const requestedMetrics =
+        Array.isArray(payload.requestedMetrics) && payload.requestedMetrics.length
+            ? payload.requestedMetrics
+            : [...breathingMetrics, ...cardioMetrics, ...faceMetrics];
+    const interframeDelayMs =
+        typeof payload.interframeDelayMs === 'number' && payload.interframeDelayMs >= 0
+            ? payload.interframeDelayMs
+            : 33;
+
+    await stopActiveFileSdk();
+
+    try {
+        const sdk = new SmartSpectraSDK({
+            apiKey,
+            requestedMetrics,
+            enableTelemetry,
+            enableAccumulatedOutput: false,
+        });
+        activeFileSdk = sdk;
+
+        sdk.on('processingStatus', (status) => {
+            if (!wc.isDestroyed()) wc.send('calmloom:file-status', status);
+        });
+        sdk.on('validationStatus', (code, timestampUs, hint) => {
+            if (!wc.isDestroyed()) wc.send('calmloom:file-validation', { code, timestampUs, hint });
+        });
+        sdk.on('metrics', (buf, timestampUs) => {
+            if (!wc.isDestroyed()) wc.send('calmloom:file-metrics', { buf: Buffer.from(buf), timestampUs });
+        });
+        sdk.on('error', (err) => {
+            if (!wc.isDestroyed()) {
+                wc.send('calmloom:file-error', {
+                    code: typeof err.code === 'number' ? err.code : undefined,
+                    message: err.message || String(err),
+                });
+            }
+        });
+
+        sdk.useFile(videoPath, { interframeDelayMs });
+        sdk.start();
+        return { ok: true, fileName: path.basename(videoPath) };
+    } catch (err) {
+        await stopActiveFileSdk();
+        return { ok: false, error: err.message || String(err) };
+    }
+});
+
+ipcMain.handle('calmloom:stop-video-file', async () => {
+    await stopActiveFileSdk();
+    return { ok: true };
+});
+
 ipcMain.handle('calmloom:get-host-info', () => {
     const envApiKey = (process.env.SMARTSPECTRA_API_KEY || '').trim();
+    const envVideoFile = (process.env.CALMLOOM_VIDEO_FILE || '').trim();
     return {
         sdkVersion: SmartSpectraSDK.version,
         platform: process.platform,
         arch: process.arch,
         hasEnvApiKey: envApiKey.length > 0,
         envApiKey,
+        envVideoFile: envVideoFile && fs.existsSync(envVideoFile) ? envVideoFile : '',
         diagnostics: DIAGNOSTICS,
     };
 });
